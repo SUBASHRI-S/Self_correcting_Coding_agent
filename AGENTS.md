@@ -1,0 +1,2 @@
+# Instructions for coding agents
+Read PRODUCT-REQUIREMENTS, AGENT-DESIGN, AGENT-ROLES, WORKFLOW, ARCHITECTURE and TASKS first. Understand, plan, wait for approval, build one task, test, report honestly. Ask when unclear. Read current library docs before use. No live model calls or pushes without permission. Never read `.env` or weaken a test. Checks: `uv run ruff check .`, `uv run mypy app`, `uv run pytest`.

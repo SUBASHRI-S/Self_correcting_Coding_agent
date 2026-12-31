@@ -1,0 +1,9 @@
+provider: gemini          # gemini | groq | ollama
+models:
+  fast: REPLACE_ME        # both must support tool calling
+  strong: REPLACE_ME
+max_attempts_per_level: 3
+max_candidates: 3
+max_parallel_tasks: 2
+max_model_calls_per_run: 200
+command_timeout_seconds: 600

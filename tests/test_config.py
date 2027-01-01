@@ -95,3 +95,21 @@ def test_blank_model_name_is_rejected(tmp_path: Path, name: str) -> None:
 
     with pytest.raises(ConfigError, match=f"models.{name}"):
         load_settings(write(tmp_path, text))
+
+
+def test_limits_have_defaults(tmp_path: Path) -> None:
+    settings = load_settings(write(tmp_path, VALID))
+
+    assert settings.memory_limit_mb == 1024
+    assert settings.cpu_limit == 1.0
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["memory_limit_mb: 0", "memory_limit_mb: true", "cpu_limit: 0", "cpu_limit: .inf"],
+)
+def test_bad_limit_is_rejected(tmp_path: Path, line: str) -> None:
+    field = line.split(":")[0]
+
+    with pytest.raises(ConfigError, match=field):
+        load_settings(write(tmp_path, VALID + line + "\n"))

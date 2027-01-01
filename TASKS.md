@@ -18,3 +18,7 @@ Do not start a milestone until the previous one passes. After T7 you have a demo
 
 ## Later
 - Settings file outside the source folder (T1 review, finding 5): the default path `config/settings.yaml` is found relative to the source code. It works with `uv sync`, but a built package would not include it. Fix before installing the tool anywhere outside this folder.
+- Command output (T2 review): the temporary output file and writes into the copied folder have no size limit.
+- Temporary copies (T2 review): a failed delete is silent. Warn with the folder path.
+- Settings to sandbox limits (T2 review): pass `command_timeout_seconds`, `memory_limit_mb` and `cpu_limit` into the sandbox when `run` is connected (T4).
+- Linux hosts (T2 review): the container user 1000 may not be able to write to the copied folder.

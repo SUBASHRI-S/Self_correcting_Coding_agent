@@ -36,6 +36,8 @@ class Settings(BaseModel):
     max_parallel_tasks: int = Field(gt=0, strict=True)
     max_model_calls_per_run: int = Field(gt=0, strict=True)
     command_timeout_seconds: int = Field(gt=0, strict=True)
+    memory_limit_mb: int = Field(default=1024, ge=64, strict=True)
+    cpu_limit: float = Field(default=1.0, gt=0, strict=True, allow_inf_nan=False)
 
 
 def load_settings(path: Path = DEFAULT_CONFIG_PATH) -> Settings:

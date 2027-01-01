@@ -7,3 +7,5 @@ max_candidates: 3
 max_parallel_tasks: 2
 max_model_calls_per_run: 200
 command_timeout_seconds: 600
+memory_limit_mb: 1024
+cpu_limit: 1.0

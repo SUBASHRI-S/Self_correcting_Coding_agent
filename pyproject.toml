@@ -30,6 +30,8 @@ module-root = ""
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["docker: needs Docker Desktop running"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B"]

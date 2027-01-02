@@ -26,6 +26,7 @@ class BuildResult:
     model_calls: int
     error: str = ""
     fatal: bool = False  # the model or Docker cannot be used, so stop the run
+    repeated: bool = False
 
 
 class Builder(Protocol):
@@ -85,4 +86,4 @@ class ToolBuilder:
             max_calls=min(self.max_steps, max_calls),
             on_step=self.on_step,
         )
-        return BuildResult(ran.model_calls, ran.error, ran.fatal)
+        return BuildResult(ran.model_calls, ran.error, ran.fatal, ran.repeated)

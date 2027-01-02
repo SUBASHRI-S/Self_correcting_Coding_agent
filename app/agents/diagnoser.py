@@ -43,15 +43,23 @@ class Diagnoser:
         self.on_step = on_step
 
     def diagnose(
-        self, task_id: str, prompt: str, tried: Sequence[str], max_calls: int
+        self,
+        task_id: str,
+        prompt: str,
+        tried: Sequence[str],
+        max_calls: int,
+        causes: Sequence[str] = (),
     ) -> Diagnosis:
         ideas: list[Hypothesis] = []
         known = {_normal(approach) for approach in tried}
+        known_causes = {_normal(cause) for cause in causes}
 
         def propose_idea(cause: str, evidence: str, new_approach: str) -> str:
             """Propose the cause of the failure and a new approach."""
             if _normal(new_approach) in known:
                 return "error: that approach was already tried, propose another"
+            if _normal(cause) in known_causes:
+                return "error: that cause was already recorded, find another"
             ideas.append(
                 Hypothesis(
                     task_id=task_id,

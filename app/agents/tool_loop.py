@@ -1,5 +1,6 @@
 """The steps shared by all agents: ask for a tool, read the result, go on."""
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -22,6 +23,7 @@ class ToolRun:
     used: tuple[str, ...] = ()  # names of the tools that were used
     error: str = ""
     fatal: bool = False  # the model or Docker cannot be used, so stop the run
+    repeated: bool = False  # one action was asked for three times in a row
 
 
 def _use(tools: dict[str, BaseTool], call: ToolCall) -> str:
@@ -51,6 +53,9 @@ def run_tools(
     tools: dict[str, BaseTool] = {tool.name: tool for tool in built}
     calls = 0
     used: list[str] = []
+    last_action = ""
+    same = 0
+    repeated = False
     messages: list[BaseMessage] = [SystemMessage(system), HumanMessage(prompt)]
     try:
         bound = model.bind_tools(list(tools.values()))
@@ -64,6 +69,10 @@ def run_tools(
                 if on_step:
                     path = call["args"].get("path", "")
                     on_step(f"  step {calls}: {call['name']} {path}")
+                action = call["name"] + json.dumps(call["args"], sort_keys=True)
+                same = same + 1 if action == last_action else 1
+                last_action = action
+                repeated = repeated or same >= 3
                 result = _use(tools, call)
                 if not result.startswith("error:"):
                     used.append(call["name"])
@@ -76,4 +85,4 @@ def run_tools(
         return ToolRun(calls, tuple(used), f"Docker problem: {error}", fatal=True)
     except Exception as error:  # each provider raises its own error types
         return ToolRun(calls, tuple(used), f"model error: {error}", fatal=True)
-    return ToolRun(calls, tuple(used))
+    return ToolRun(calls, tuple(used), repeated=repeated)

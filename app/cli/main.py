@@ -12,6 +12,7 @@ from app.agents.builder import ToolBuilder
 from app.agents.diagnoser import Diagnoser
 from app.agents.investigator import investigate
 from app.agents.models import ModelError, create_model
+from app.agents.planner import Planner
 from app.core.config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -80,7 +81,7 @@ def _investigate(
     original: Checkpoints,
     task: Task,
     settings: Settings,
-) -> Task:
+) -> tuple[Task, int]:
     """Get a test that shows the bug, ask for approval and add it."""
     start = original.start()
     found = investigate(
@@ -111,7 +112,7 @@ def _investigate(
         f"{task.description}\nLikely cause: {finding.claim}\n"
         f"The test {finding.test_path} shows the bug."
     )
-    return task.model_copy(update={"description": description})
+    return task.model_copy(update={"description": description}), found.model_calls
 
 
 def _execute(
@@ -147,12 +148,15 @@ def _execute(
         builder = ToolBuilder(model, files, on_step=typer.echo)
         typer.echo("Working. A local model can take several minutes.")
         original: Checkpoints | None = None
+        calls_used = 0
         if find_bug:
             # Keeps the untouched copy, so the patch includes the new test.
             original = Checkpoints(
                 workspace.repo, workspace.repo.parent / "original.git", audit
             )
-            task = _investigate(model, files, sandbox, original, task, settings)
+            task, calls_used = _investigate(
+                model, files, sandbox, original, task, settings
+            )
         report = run_loop(
             tasks=[task],
             builder=builder,
@@ -168,6 +172,9 @@ def _execute(
             report_path=REPORT_PATH,
             protected=PROTECTED,
             diagnoser=Diagnoser(model, files, on_step=typer.echo),
+            planner=Planner(model, files, on_step=typer.echo),
+            step_prefix=REPORT_PREFIX,
+            calls_used=calls_used,
         )
         patch = run_dir / "changes.patch"
         if original:

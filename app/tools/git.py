@@ -4,6 +4,7 @@ This never touches the user's repository. Project code runs in the copy, so the
 Git history and settings live where that code cannot change them.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -126,6 +127,18 @@ class Checkpoints:
             ":(exclude,glob)**/.pytest_cache/**",
             ":(exclude,glob)**/.agents-report.xml",
         )
+
+    def fingerprint(self) -> str:
+        """The same file contents give the same value. Caches do not count."""
+        self._git("add", "--all")
+        entries = [
+            entry
+            for entry in self._git("ls-files", "--stage", "-z").split("\0")
+            if entry
+            and not {"__pycache__", ".pytest_cache", ".agents-report.xml"}
+            & set(entry.split("\t", 1)[-1].split("/"))
+        ]
+        return hashlib.sha256("\0".join(entries).encode("utf-8")).hexdigest()
 
     def rollback(self, checkpoint: str) -> None:
         """Make the copy match a checkpoint.

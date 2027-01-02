@@ -11,6 +11,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
 from app.agents.builder import Builder, ReplyBuilder
+from app.agents.diagnoser import Diagnoser
 from app.domain.disturbance import SuiteResults, find_disturbances
 from app.domain.run import RunLimits, RunReport, Task
 from app.memory.audit import AuditLog
@@ -28,6 +29,7 @@ class State(TypedDict):
     history: list[dict[str, Any]]  # accepted tasks, oldest first
     attempts: dict[str, int]
     failures: dict[str, list[str]]
+    hypotheses: list[dict[str, Any]]
     evidence: list[str]
     model_calls: int
     stop_reason: str
@@ -73,7 +75,9 @@ class _Loop:
         limits: RunLimits,
         report_path: str | None,
         protected: Sequence[str],
+        diagnoser: Diagnoser | None,
     ) -> None:
+        self.diagnoser = diagnoser
         self.tasks = tuple(tasks)
         self.builder = builder
         self.last_output = ""
@@ -169,6 +173,7 @@ class _Loop:
                     "results": _dump(results),
                 }
                 update["history"] = [*state["history"], entry]
+                update["hypotheses"] = self._settle(state, task.id, "worked")
                 return update
         except GitError as error:
             problems = [str(error)]
@@ -182,9 +187,52 @@ class _Loop:
         # Only the latest problems are kept, so the prompt stays small.
         update["failures"] = {**state["failures"], task.id: [*problems, *feedback]}
         update["evidence"] = [*state["evidence"], note]
+        update["hypotheses"] = self._settle(state, task.id, "failed")
         if stop_reason:
             update["stop_reason"] = stop_reason
+        elif attempts + 1 < self.limits.max_attempts_per_task:
+            self._diagnose(state, task, [*problems, *feedback], update)
         return update
+
+    def _settle(self, state: State, task_id: str, result: str) -> list[dict[str, Any]]:
+        """Record whether the idea used in this attempt worked."""
+        return [
+            {**idea, "result": result}
+            if idea["task_id"] == task_id and idea["result"] == "untested"
+            else idea
+            for idea in state["hypotheses"]
+        ]
+
+    def _diagnose(
+        self, state: State, task: Task, problems: list[str], update: Update
+    ) -> None:
+        left = self.limits.max_model_calls - update["model_calls"]
+        if self.diagnoser is None or left <= 0:
+            return
+        tried = [
+            str(idea["approach"])
+            for idea in update["hypotheses"]
+            if idea["task_id"] == task.id
+        ]
+        found = self.diagnoser.diagnose(
+            task.id,
+            f"Task: {task.description}\nCheck command: {task.check}\n"
+            f"Why the attempt failed: {problems}",
+            tried,
+            left,
+        )
+        self.checkpoints.rollback(self._head(state))  # keeps nothing it ran
+        update["model_calls"] += found.model_calls
+        if found.fatal:
+            update["stop_reason"] = found.error
+        elif found.idea:
+            idea = found.idea
+            update["hypotheses"] = [*update["hypotheses"], idea.model_dump()]
+            update["failures"][task.id].append(
+                f"Try this new approach: {idea.approach} (cause: {idea.claim})"
+            )
+            self.audit.record(ACTOR, "hypothesis", f"{idea.claim}: {idea.approach}")
+
 
     def _problems_now(self, state: State, check: str) -> tuple[str, list[str]]:
         status, results = self._run(check)
@@ -295,6 +343,7 @@ class _Loop:
             history=[],
             attempts={},
             failures={},
+            hypotheses=[],
             evidence=[],
             model_calls=0,
             stop_reason="",
@@ -316,6 +365,7 @@ def run_loop(
     limits: RunLimits | None = None,
     report_path: str | None = None,
     protected: Sequence[str] = (),
+    diagnoser: Diagnoser | None = None,
 ) -> RunReport:
     """Work through the tasks. The copy ends at the last good checkpoint."""
     _check_tasks(tasks)
@@ -327,8 +377,9 @@ def run_loop(
     if database.resolve().is_relative_to(checkpoints.work_tree):
         raise ValueError("The state database must be outside the copied project")
     loop = _Loop(
-        tasks, builder, runner, checkpoints, audit, limits, report_path, protected
-    )
+        tasks, builder, runner, checkpoints, audit, limits, report_path, protected,
+        diagnoser,
+    )  # fmt: skip
 
     graph = StateGraph(State)
     graph.add_node("build", loop.build)

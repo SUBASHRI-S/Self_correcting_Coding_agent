@@ -6,8 +6,11 @@ from pathlib import Path
 from typing import Annotated, NoReturn
 
 import typer
+from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.agents.builder import ToolBuilder
+from app.agents.diagnoser import Diagnoser
+from app.agents.investigator import investigate
 from app.agents.models import ModelError, create_model
 from app.core.config import (
     DEFAULT_CONFIG_PATH,
@@ -70,9 +73,50 @@ def _not_built(command: str) -> NoReturn:
     raise typer.Exit(EXIT_SETUP_PROBLEM)
 
 
+def _investigate(
+    model: BaseChatModel,
+    files: FileTools,
+    sandbox: DockerSandbox,
+    original: Checkpoints,
+    task: Task,
+    settings: Settings,
+) -> Task:
+    """Get a test that shows the bug, ask for approval and add it."""
+    start = original.start()
+    found = investigate(
+        model=model,
+        files=files,
+        runner=sandbox,
+        goal=task.description,
+        check=task.check,
+        reset=lambda: original.rollback(start),
+        attempts=settings.max_attempts_per_level,
+        max_calls=settings.max_model_calls_per_run,
+        on_step=typer.echo,
+    )
+    finding = found.finding
+    if finding is None:
+        typer.echo(f"No test that shows the bug was found: {found.error}", err=True)
+        raise typer.Exit(EXIT_NEEDS_HELP)
+
+    typer.echo(f"\nLikely cause: {finding.claim}")
+    typer.echo(f"Evidence: {finding.evidence}")
+    typer.echo(f"\nNew test {finding.test_path}:\n{finding.test_content}")
+    typer.echo(f"\nIt fails now:\n{found.test_output}")
+    if not typer.confirm("Add this test and let the agents fix the code?"):
+        typer.echo("Nothing was changed.")
+        raise typer.Exit(EXIT_NEEDS_HELP)
+    files.write_file(finding.test_path, finding.test_content)
+    description = (
+        f"{task.description}\nLikely cause: {finding.claim}\n"
+        f"The test {finding.test_path} shows the bug."
+    )
+    return task.model_copy(update={"description": description})
+
+
 def _execute(
     repo: Path, goal: str, checks: list[str], settings: Settings,
-    image: str, setup: list[str],
+    image: str, setup: list[str], find_bug: bool,
 ) -> tuple[RunReport, Path]:  # fmt: skip
     """Run the loop on a copy of the project and save the changes as a patch."""
     model = create_model(settings)
@@ -99,10 +143,16 @@ def _execute(
         checkpoints = Checkpoints(
             workspace.repo, workspace.repo.parent / "checkpoints.git", audit
         )
-        builder = ToolBuilder(
-            model, FileTools(workspace.repo, sandbox), on_step=typer.echo
-        )
+        files = FileTools(workspace.repo, sandbox)
+        builder = ToolBuilder(model, files, on_step=typer.echo)
         typer.echo("Working. A local model can take several minutes.")
+        original: Checkpoints | None = None
+        if find_bug:
+            # Keeps the untouched copy, so the patch includes the new test.
+            original = Checkpoints(
+                workspace.repo, workspace.repo.parent / "original.git", audit
+            )
+            task = _investigate(model, files, sandbox, original, task, settings)
         report = run_loop(
             tasks=[task],
             builder=builder,
@@ -117,9 +167,14 @@ def _execute(
             ),
             report_path=REPORT_PATH,
             protected=PROTECTED,
+            diagnoser=Diagnoser(model, files, on_step=typer.echo),
         )
         patch = run_dir / "changes.patch"
-        checkpoints.save_patch(patch)
+        if original:
+            original.save("result")
+            original.save_patch(patch)
+        else:
+            checkpoints.save_patch(patch)
     return report, patch
 
 
@@ -139,6 +194,12 @@ def run(
         list[str] | None,
         typer.Option(help="Setup command with network access. Can be repeated."),
     ] = None,
+    investigate_bug: Annotated[
+        bool,
+        typer.Option(
+            "--investigate", help="The goal is a bug: write a test for it first."
+        ),
+    ] = False,
 ) -> None:
     """Start a run that works towards a goal."""
     try:
@@ -147,8 +208,9 @@ def run(
             typer.echo("Give at least one --check command.", err=True)
             raise typer.Exit(EXIT_SETUP_PROBLEM)
         report, patch = _execute(
-            Path(repo), goal, check, settings, image, setup or [DEFAULT_SETUP]
-        )
+            Path(repo), goal, check, settings, image, setup or [DEFAULT_SETUP],
+            investigate_bug,
+        )  # fmt: skip
     except (
         ConfigError, ModelError, SandboxError, SetupError, GitError, AuditError,
         OSError,

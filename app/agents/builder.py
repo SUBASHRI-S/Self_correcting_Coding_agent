@@ -6,17 +6,9 @@ from pathlib import Path
 from typing import Protocol
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import (
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolCall,
-    ToolMessage,
-)
-from langchain_core.tools import BaseTool, StructuredTool
 
 from app.agents.edits import EditError, apply_edits
-from app.sandbox.docker import SandboxError
+from app.agents.tool_loop import run_tools
 from app.tools.files import FileTools
 
 MAX_STEPS = 15
@@ -75,7 +67,7 @@ class ToolBuilder:
         self.model = model
         self.max_steps = max_steps
         self.on_step = on_step
-        methods: list[Callable[..., str]] = [
+        self.methods: list[Callable[..., str]] = [
             files.list_files,
             files.read_file,
             files.search,
@@ -83,44 +75,14 @@ class ToolBuilder:
             files.write_file,
             files.run_command,
         ]
-        tools = [StructuredTool.from_function(method) for method in methods]
-        self.tools: dict[str, BaseTool] = {tool.name: tool for tool in tools}
-
-    def _use_tool(self, call: ToolCall) -> str:
-        tool = self.tools.get(call["name"])
-        if tool is None:
-            return f"error: there is no tool called {call['name']}"
-        try:
-            return str(tool.invoke(call["args"]))
-        except SandboxError:
-            raise
-        except Exception as error:  # bad arguments go back to the model
-            return f"error: {error}"
 
     def build(self, prompt: str, max_calls: int) -> BuildResult:
-        calls = 0
-        messages: list[BaseMessage] = [
-            SystemMessage(SYSTEM_PROMPT),
-            HumanMessage(prompt),
-        ]
-        try:
-            model = self.model.bind_tools(list(self.tools.values()))
-            while calls < min(self.max_steps, max_calls):
-                calls += 1
-                answer = model.invoke(messages)
-                messages.append(answer)
-                if not answer.tool_calls:
-                    break
-                for call in answer.tool_calls:
-                    if self.on_step:
-                        path = call["args"].get("path", "")
-                        self.on_step(f"  step {calls}: {call['name']} {path}")
-                    result = self._use_tool(call)
-                    messages.append(
-                        ToolMessage(content=result, tool_call_id=call["id"] or "")
-                    )
-        except SandboxError as error:
-            return BuildResult(calls, f"Docker problem: {error}", fatal=True)
-        except Exception as error:  # each provider raises its own error types
-            return BuildResult(calls, f"model error: {error}", fatal=True)
-        return BuildResult(calls)
+        ran = run_tools(
+            self.model,
+            self.methods,
+            system=SYSTEM_PROMPT,
+            prompt=prompt,
+            max_calls=min(self.max_steps, max_calls),
+            on_step=self.on_step,
+        )
+        return BuildResult(ran.model_calls, ran.error, ran.fatal)

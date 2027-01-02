@@ -101,6 +101,12 @@ class Checkpoints:
             raise GitError("Call start() before save()")
         return self._commit(message)
 
+    def changed_files(self) -> list[str]:
+        """Files added, changed or removed since the last checkpoint."""
+        self._git("add", "--all")
+        output = self._git("diff", "--cached", "--name-only", "--no-renames", "-z")
+        return [name for name in output.split("\0") if name]
+
     def rollback(self, checkpoint: str) -> None:
         """Make the copy match a checkpoint.
 

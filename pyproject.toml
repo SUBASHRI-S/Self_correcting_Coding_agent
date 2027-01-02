@@ -5,6 +5,7 @@ description = "Agents that change code, check it, roll back and try again."
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "langchain-core>=1.0",
+    "langchain-ollama>=1.0",
     "langgraph>=1.0",
     "langgraph-checkpoint-sqlite>=3.0",
     "pydantic>=2.11",

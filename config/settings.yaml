@@ -1,7 +1,7 @@
-provider: gemini          # gemini | groq | ollama
+provider: ollama          # gemini | groq | ollama
 models:
-  fast: REPLACE_ME        # both must support tool calling
-  strong: REPLACE_ME
+  fast: qwen3.5:4b        # both must support tool calling
+  strong: qwen3.5:4b
 max_attempts_per_level: 3
 max_candidates: 3
 max_parallel_tasks: 2

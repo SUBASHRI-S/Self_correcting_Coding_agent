@@ -10,10 +10,11 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 
-from app.agents.edits import EditError, apply_edits
+from app.agents.builder import Builder, ReplyBuilder
 from app.domain.disturbance import SuiteResults, find_disturbances
 from app.domain.run import RunLimits, RunReport, Task
 from app.memory.audit import AuditLog
+from app.sandbox.docker import SandboxError
 from app.tools.checks import Runner, run_check
 from app.tools.git import Checkpoints, GitError
 from app.tools.test_report import read_report, remove_report
@@ -65,7 +66,7 @@ class _Loop:
     def __init__(
         self,
         tasks: Sequence[Task],
-        model: BaseChatModel,
+        builder: Builder,
         runner: Runner,
         checkpoints: Checkpoints,
         audit: AuditLog,
@@ -74,7 +75,8 @@ class _Loop:
         protected: Sequence[str],
     ) -> None:
         self.tasks = tuple(tasks)
-        self.model = model
+        self.builder = builder
+        self.last_output = ""
         self.runner = runner
         self.checkpoints = checkpoints
         self.audit = audit
@@ -88,7 +90,9 @@ class _Loop:
         work = self.checkpoints.work_tree
         if self.report_path:
             remove_report(work, self.report_path)
-        status = run_check(self.runner, check).status.value
+        result = run_check(self.runner, check)
+        status = result.status.value
+        self.last_output = result.runs[-1].output[-2000:]
         results = None
         if self.report_path:
             results = read_report(work, self.report_path)
@@ -126,28 +130,37 @@ class _Loop:
             return {"stop_reason": "model call limit reached"}
 
         failures = state["failures"].get(task.id, [])
-        prompt = f"Task: {task.description}\nEarlier failures: {failures}"
-        reply = self.model.invoke(prompt).content
+        prompt = (
+            f"Task: {task.description}\nCheck command: {task.check}\n"
+            f"Earlier failures: {failures}"
+        )
+        built = self.builder.build(
+            prompt, self.limits.max_model_calls - state["model_calls"]
+        )
         update: Update = {
-            "model_calls": state["model_calls"] + 1,
+            "model_calls": state["model_calls"] + built.model_calls,
             "attempts": {**state["attempts"], task.id: attempts + 1},
         }
 
-        flaky = False
+        stop_reason = built.error if built.fatal else ""
+        feedback: list[str] = []
         results: SuiteResults | None = None
         try:
-            if not isinstance(reply, str):
-                raise EditError("reply is not text")
-            apply_edits(self.checkpoints.work_tree, reply)
-            status, results = self._run(task.check)
-            flaky = status == "flaky"
-            problems = find_disturbances(
-                check_status=status,
-                before=self._known(state, task.check),
-                after=results,
-                changed_files=self.checkpoints.changed_files(),
-                protected=self.protected,
-            )
+            if built.error:
+                problems = [built.error]
+            else:
+                status, results = self._run(task.check)
+                if status == "flaky":
+                    stop_reason = f"flaky check on task {task.id}: {task.check}"
+                problems = find_disturbances(
+                    check_status=status,
+                    before=self._known(state, task.check),
+                    after=results,
+                    changed_files=self.checkpoints.changed_files(),
+                    protected=self.protected,
+                )
+                if status != "passed":
+                    feedback = [f"check output:\n{self.last_output}"]
             if not problems:
                 checkpoint = self.checkpoints.save(f"task {task.id}")
                 entry = {
@@ -157,16 +170,20 @@ class _Loop:
                 }
                 update["history"] = [*state["history"], entry]
                 return update
-        except (EditError, GitError) as error:
+        except GitError as error:
             problems = [str(error)]
+        except SandboxError as error:
+            problems = [str(error)]
+            stop_reason = f"Docker problem: {error}"
 
         self.checkpoints.rollback(self._head(state))
         note = f"task {task.id}, attempt {attempts + 1}: {'; '.join(problems)}"
         self.audit.record(ACTOR, "disturbance", note)
-        update["failures"] = {**state["failures"], task.id: [*failures, *problems]}
+        # Only the latest problems are kept, so the prompt stays small.
+        update["failures"] = {**state["failures"], task.id: [*problems, *feedback]}
         update["evidence"] = [*state["evidence"], note]
-        if flaky:
-            update["stop_reason"] = f"flaky check on task {task.id}: {task.check}"
+        if stop_reason:
+            update["stop_reason"] = stop_reason
         return update
 
     def _problems_now(self, state: State, check: str) -> tuple[str, list[str]]:
@@ -177,6 +194,13 @@ class _Loop:
         return status, problems
 
     def verify(self, state: State) -> Update:
+        try:
+            return self._verify(state)
+        except SandboxError as error:
+            self.checkpoints.rollback(self._head(state))
+            return {"stop_reason": f"Docker problem: {error}"}
+
+    def _verify(self, state: State) -> Update:
         head = self._head(state)
         for check in dict.fromkeys(task.check for task in self.tasks):
             status, problems = self._problems_now(state, check)
@@ -282,7 +306,8 @@ class _Loop:
 def run_loop(
     *,
     tasks: Sequence[Task],
-    model: BaseChatModel,
+    model: BaseChatModel | None = None,
+    builder: Builder | None = None,
     runner: Runner,
     checkpoints: Checkpoints,
     audit: AuditLog,
@@ -294,11 +319,15 @@ def run_loop(
 ) -> RunReport:
     """Work through the tasks. The copy ends at the last good checkpoint."""
     _check_tasks(tasks)
+    if builder is None:
+        if model is None:
+            raise ValueError("Give a model or a builder")
+        builder = ReplyBuilder(model, checkpoints.work_tree)
     limits = limits or RunLimits()
     if database.resolve().is_relative_to(checkpoints.work_tree):
         raise ValueError("The state database must be outside the copied project")
     loop = _Loop(
-        tasks, model, runner, checkpoints, audit, limits, report_path, protected
+        tasks, builder, runner, checkpoints, audit, limits, report_path, protected
     )
 
     graph = StateGraph(State)

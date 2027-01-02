@@ -26,6 +26,7 @@ class Checkpoints:
         self.work_tree = work_tree.resolve()
         self.git_dir = git_dir.resolve()
         self.audit = audit
+        self.first: str | None = None
         if self.git_dir.is_relative_to(self.work_tree):
             raise GitError("The Git folder must be outside the copied project")
         # An empty file that stands in for the user's own Git settings.
@@ -93,7 +94,8 @@ class Checkpoints:
         info = self.git_dir / "info"
         info.mkdir(exist_ok=True)
         (info / "attributes").write_text(ATTRIBUTES, encoding="utf-8")
-        return self._commit(message)
+        self.first = self._commit(message)
+        return self.first
 
     def save(self, message: str) -> str:
         """Save the copy and return the checkpoint ID."""
@@ -106,6 +108,24 @@ class Checkpoints:
         self._git("add", "--all")
         output = self._git("diff", "--cached", "--name-only", "--no-renames", "-z")
         return [name for name in output.split("\0") if name]
+
+    def save_patch(self, path: Path) -> None:
+        """Write everything changed since start() as a patch for "git apply"."""
+        if self.first is None:
+            raise GitError("Call start() before save_patch()")
+        self._git(
+            "diff",
+            "--binary",
+            "--no-renames",
+            f"--output={path.resolve()}",
+            self.first,
+            "HEAD",
+            "--",
+            ".",
+            ":(exclude,glob)**/__pycache__/**",
+            ":(exclude,glob)**/.pytest_cache/**",
+            ":(exclude,glob)**/.agents-report.xml",
+        )
 
     def rollback(self, checkpoint: str) -> None:
         """Make the copy match a checkpoint.

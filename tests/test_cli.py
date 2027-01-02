@@ -27,7 +27,6 @@ def test_lessons_help_lists_list() -> None:
 @pytest.mark.parametrize(
     "args",
     [
-        ["run", ".", "--goal", "fix it"],
         ["resume", "abc"],
         ["report", "abc"],
         ["publish", "abc"],

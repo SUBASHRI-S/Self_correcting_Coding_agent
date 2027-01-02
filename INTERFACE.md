@@ -1,6 +1,6 @@
 # Interface
 ```
-agents run <repo> --goal "..." [--check "pytest -q"] [--config <file>]
+agents run <repo> --goal "..." [--check "pytest -q"] [--config <file>] [--image <name>] [--setup "..."]
 agents resume <run_id>
 agents report <run_id>
 agents lessons list
